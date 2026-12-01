@@ -95,20 +95,33 @@ def calculate_line_col(text, index):
 
 # Chuong 2: Tim tat ca ket qua khop theo ngu nghia leftmost-longest (bo qua khop rong)
 def find_all_matches(text, dfa):
-    """Quet toan bo van ban bang DFA, tra ve danh sach MatchResult khong chong lap."""
+    """Quet toan bo van ban bang DFA, tinh line/col tang dan trong mot lan duyet."""
     matches = []
     n = len(text)
     i = 0
+    line = 1
+    col = 1
 
     while i < n:
         length = longest_match_at(dfa, text, i)
         if length > 0:
             start = i
             end = i + length
-            line, col = calculate_line_col(text, start)
-            matches.append(MatchResult(start, end, text[start:end], line, col))
+            matched_text = text[start:end]
+            matches.append(MatchResult(start, end, matched_text, line, col))
+            for ch in matched_text:
+                if ch == "\n":
+                    line += 1
+                    col = 1
+                else:
+                    col += 1
             i = end
         else:
+            if text[i] == "\n":
+                line += 1
+                col = 1
+            else:
+                col += 1
             i += 1
 
     return matches
