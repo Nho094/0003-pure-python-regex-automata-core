@@ -9,6 +9,7 @@ use eframe::egui;
 use egui::text::{LayoutJob, TextFormat};
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 /// Mau regex co san de nguoi dung chon nhanh.
 const REGEX_PRESETS: &[(&str, &str)] = &[
@@ -46,6 +47,7 @@ pub struct RegexEditorApp {
     error_message: Option<String>,
     text_stats: TextStatsResponse,
     automata_window: AutomataWindow,
+    fonts_configured: bool,
 }
 
 impl Default for RegexEditorApp {
@@ -80,6 +82,7 @@ impl RegexEditorApp {
             error_message: None,
             text_stats: TextStatsResponse::default(),
             automata_window: AutomataWindow::new(),
+            fonts_configured: false,
         }
     }
 
@@ -714,8 +717,80 @@ impl RegexEditorApp {
     }
 }
 
+fn find_font_bytes(candidates: &[&str], fc_query: &str) -> Option<Vec<u8>> {
+    for path in candidates {
+        if let Ok(bytes) = fs::read(path) {
+            return Some(bytes);
+        }
+    }
+    let output = Command::new("fc-match")
+        .args(["-f", "%{file}", fc_query])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    fs::read(path).ok()
+}
+
+pub fn configure_vietnamese_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+
+    let sans_candidates = [
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/liberation-fonts/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ];
+    let mono_candidates = [
+        "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+        "/usr/share/fonts/liberation-fonts/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    ];
+
+    let mut has_sans = false;
+    if let Some(bytes) = find_font_bytes(&sans_candidates, "sans-serif:lang=vi:charset=1ec7") {
+        fonts
+            .font_data
+            .insert("vn_sans".to_owned(), egui::FontData::from_owned(bytes));
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            family.insert(0, "vn_sans".to_owned());
+        }
+        has_sans = true;
+    }
+
+    if let Some(bytes) = find_font_bytes(&mono_candidates, "monospace:lang=vi:charset=1ec7") {
+        fonts
+            .font_data
+            .insert("vn_mono".to_owned(), egui::FontData::from_owned(bytes));
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            family.insert(0, "vn_mono".to_owned());
+        }
+    }
+
+    if has_sans {
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            family.push("vn_sans".to_owned());
+        }
+    }
+
+    ctx.set_fonts(fonts);
+}
+
 impl eframe::App for RegexEditorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.fonts_configured {
+            configure_vietnamese_fonts(ctx);
+            self.fonts_configured = true;
+        }
         if ctx.input(|i| i.viewport().close_requested()) && self.is_dirty && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending_action = Some(PendingAction::CloseApp);
