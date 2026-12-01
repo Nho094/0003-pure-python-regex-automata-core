@@ -33,6 +33,22 @@ fn run_selftest() -> Result<(), String> {
         ));
     }
 
+    let stats = bridge.stats("hello world\nfoo bar baz")?;
+    if stats.lines != 2 || stats.words != 5 || stats.chars != 23 {
+        return Err(format!(
+            "Kết quả stats không đúng kỳ vọng: lines={}, words={}, chars={}",
+            stats.lines, stats.words, stats.chars
+        ));
+    }
+
+    let replaced = bridge.replace_all("o+", "wood good", "a", true)?;
+    if replaced.count != 2 || replaced.text != "wad gad" {
+        return Err(format!(
+            "Kết quả replace_all không đúng kỳ vọng: count={}, text='{}'",
+            replaced.count, replaced.text
+        ));
+    }
+
     Ok(())
 }
 

@@ -4,7 +4,7 @@
 //! thay the va xuat bang automata deu goi loi Python thong qua `bridge.rs`.
 
 use crate::automata_window::AutomataWindow;
-use crate::bridge::{MatchResult, PythonBridge};
+use crate::bridge::{MatchResult, PythonBridge, TextStatsResponse};
 use eframe::egui;
 use egui::text::{LayoutJob, TextFormat};
 use std::fs;
@@ -44,6 +44,7 @@ pub struct RegexEditorApp {
     allow_close: bool,
     status_message: String,
     error_message: Option<String>,
+    text_stats: TextStatsResponse,
     automata_window: AutomataWindow,
 }
 
@@ -77,7 +78,19 @@ impl RegexEditorApp {
             allow_close: false,
             status_message: "Sẵn sàng".to_string(),
             error_message: None,
+            text_stats: TextStatsResponse::default(),
             automata_window: AutomataWindow::new(),
+        }
+    }
+
+    /// Cap nhat thong ke van ban (so dong, so tu, so ky tu) thong qua lenh `stats`.
+    pub fn refresh_text_stats(&mut self) {
+        if self.text.is_empty() {
+            self.text_stats = TextStatsResponse::default();
+            return;
+        }
+        if let Ok(stats) = self.bridge.stats(&self.text) {
+            self.text_stats = stats;
         }
     }
 
@@ -175,6 +188,7 @@ impl RegexEditorApp {
                     self.is_dirty = true;
                 }
                 self.text = resp.text;
+                self.refresh_text_stats();
                 self.error_message = None;
                 self.run_search();
                 if !self.matches.is_empty() {
@@ -206,6 +220,7 @@ impl RegexEditorApp {
                     self.is_dirty = true;
                 }
                 self.text = resp.text;
+                self.refresh_text_stats();
                 self.matches.clear();
                 self.current_match_idx = None;
                 self.error_message = None;
@@ -250,6 +265,7 @@ impl RegexEditorApp {
     /// Tao tep moi ngay lap tuc va xoa trang thai hien tai.
     fn new_file_immediate(&mut self) {
         self.text.clear();
+        self.text_stats = TextStatsResponse::default();
         self.matches.clear();
         self.current_match_idx = None;
         self.pending_focus_match = false;
@@ -280,6 +296,7 @@ impl RegexEditorApp {
         match fs::read_to_string(&path) {
             Ok(content) => {
                 self.text = content;
+                self.refresh_text_stats();
                 self.matches.clear();
                 self.current_match_idx = None;
                 self.pending_focus_match = false;
@@ -570,6 +587,7 @@ impl RegexEditorApp {
                     self.matches.clear();
                     self.current_match_idx = None;
                     self.pending_focus_match = false;
+                    self.refresh_text_stats();
                 } else if self.pending_focus_match {
                     self.pending_focus_match = false;
                     if let Some(m) = self.current_match_idx.and_then(|i| self.matches.get(i)) {
@@ -680,6 +698,11 @@ impl RegexEditorApp {
                 self.matches.len(),
                 line,
                 col
+            ));
+            ui.separator();
+            ui.label(format!(
+                "{} dòng, {} từ, {} ký tự",
+                self.text_stats.lines, self.text_stats.words, self.text_stats.chars
             ));
             ui.separator();
             if let Some(err) = &self.error_message {

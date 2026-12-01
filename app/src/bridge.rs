@@ -55,6 +55,14 @@ pub struct AutomataResponse {
     pub stats: AutomataStats,
 }
 
+/// Ket qua tra ve cua lenh `stats` (thong ke van ban).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextStatsResponse {
+    pub lines: usize,
+    pub words: usize,
+    pub chars: usize,
+}
+
 /// Goi tin yeu cau gui toi `regex_core/cli.py`.
 #[derive(Debug, Clone, Serialize)]
 struct CliRequest<'a> {
@@ -179,6 +187,21 @@ impl PythonBridge {
         let value = self.send_request(&req)?;
         serde_json::from_value(value)
             .map_err(|err| format!("Lỗi đọc bảng Automata từ JSON: {err}"))
+    }
+
+    /// Lay thong ke so dong, so tu va so ky tu cua van ban tu `cli.py`.
+    pub fn stats(&self, text: &str) -> BridgeResult<TextStatsResponse> {
+        let req = CliRequest {
+            cmd: "stats",
+            pattern: "",
+            text: Some(text),
+            replacement: None,
+            index: None,
+            minimize: true,
+        };
+        let value = self.send_request(&req)?;
+        serde_json::from_value(value)
+            .map_err(|err| format!("Lỗi đọc thống kê văn bản từ JSON: {err}"))
     }
 
     /// Gui mot yeu cau JSON toi `regex_core/cli.py` va kiem tra truong `ok`.
