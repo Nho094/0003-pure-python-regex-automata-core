@@ -273,3 +273,29 @@ def test_cli_demo_mode():
     assert proc.returncode == 0
     assert "Số kết quả khớp: 1" in proc.stdout
     assert "'oo'" in proc.stdout
+
+
+def test_cli_stats_subprocess():
+    # Van ban rong
+    res_empty = _run_cli_json({"cmd": "stats", "text": ""})
+    assert res_empty == {"ok": True, "lines": 0, "words": 0, "chars": 0}
+
+    # Van ban mot dong (co dau tieng Viet)
+    single_line = "Xin chào thế giới"
+    res_single = _run_cli_json({"cmd": "stats", "text": single_line})
+    assert res_single == {
+        "ok": True,
+        "lines": 1,
+        "words": 4,
+        "chars": len(single_line),
+    }
+
+    # Van ban nhieu dong
+    multi_line = "Dòng 1 có bốn từ\nDòng 2\n  Dòng   3  "
+    res_multi = _run_cli_json({"cmd": "stats", "text": multi_line})
+    assert res_multi == {
+        "ok": True,
+        "lines": 3,
+        "words": 9,
+        "chars": len(multi_line),
+    }

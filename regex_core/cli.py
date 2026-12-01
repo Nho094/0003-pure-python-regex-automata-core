@@ -218,6 +218,23 @@ def _handle_automata(req):
     }
 
 
+# Xu ly lenh stats: thong ke so dong, so tu, so ky tu cua van ban
+def _handle_stats(req):
+    """Thong ke so dong, so tu va so ky tu cua van ban dau vao."""
+    text = req.get("text", "")
+    if not isinstance(text, str):
+        return {"ok": False, "error": "Tham số text phải là chuỗi ký tự"}
+    lines = len(text.splitlines())
+    words = len(text.split())
+    chars = len(text)
+    return {
+        "ok": True,
+        "lines": lines,
+        "words": words,
+        "chars": chars,
+    }
+
+
 # Dieu phoi yeu cau JSON tu ung dung ngoai
 def process_request(req):
     """Xu ly mot doi tuong yeu cau JSON va tra ve tu dien ket qua."""
@@ -234,6 +251,8 @@ def process_request(req):
             return _handle_replace_all(req)
         if cmd == "automata":
             return _handle_automata(req)
+        if cmd == "stats":
+            return _handle_stats(req)
         return {"ok": False, "error": f"Lệnh không hợp lệ: {cmd!r}"}
     except RegexError as exc:
         return {"ok": False, "error": str(exc)}
