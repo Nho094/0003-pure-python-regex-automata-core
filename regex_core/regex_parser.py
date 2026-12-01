@@ -1,81 +1,54 @@
-"""Bo phan tich cu phap bieu thuc chinh quy (Regex Parser).
-
-Chuyen chuoi bieu thuc chinh quy sang dang hau to (postfix) bang thuat toan
-Shunting-Yard va trich xuat bang chu cai (alphabet) kem ky hieu OTHER.
-"""
-
 OTHER = "<OTHER>"
-
 DIGITS = "0123456789"
-WORD_CHARS = (
-    "abcdefghijklmnopqrstuvwxyz"
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    "0123456789_"
-)
+WORD_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 SPACE_CHARS = " \t\n\r"
-
 UNARY_OPS = {"*", "+", "?"}
 PRECEDENCE = {"|": 1, "CONCAT": 2, "*": 3, "+": 3, "?": 3}
 
+_ESCAPES = {
+    "d": (frozenset(DIGITS), True),
+    "w": (frozenset(WORD_CHARS), True),
+    "s": (frozenset(SPACE_CHARS), True),
+    "n": (frozenset({"\n"}), False),
+    "t": (frozenset({"\t"}), False),
+    "r": (frozenset({"\r"}), False),
+}
+
 
 class RegexError(ValueError):
-    """Loi cu phap bieu thuc chinh quy."""
+    pass
 
 
-def _expand_escape(ch, pos):
-    """Khai trien ky tu thoat sau dau gach cheo nguoc."""
-    if ch == "d":
-        return set(DIGITS), True
-    if ch == "w":
-        return set(WORD_CHARS), True
-    if ch == "s":
-        return set(SPACE_CHARS), True
-    if ch == "n":
-        return {"\n"}, False
-    if ch == "t":
-        return {"\t"}, False
-    if ch == "r":
-        return {"\r"}, False
-    return {ch}, False
+def _expand_escape(ch):
+    return _ESCAPES.get(ch, (frozenset({ch}), False))
 
 
 def _read_class_atom(pattern, idx):
-    """Doc mot phan tu trong lop ky tu [...]."""
     ch = pattern[idx]
     if ch == "\\":
         if idx + 1 >= len(pattern):
             raise RegexError(f"Dau '\\' du thua tai vi tri {idx}.")
-        chars, is_group = _expand_escape(pattern[idx + 1], idx)
-        single = None if is_group else next(iter(chars))
-        return chars, single, idx + 2
+        chars, is_group = _expand_escape(pattern[idx + 1])
+        return chars, (None if is_group else next(iter(chars))), idx + 2
     return {ch}, ch, idx + 1
 
 
 def _parse_char_class(pattern, start_pos):
-    """Phan tich lop ky tu [...] hoac [^...]."""
-    idx = start_pos + 1
-    length = len(pattern)
-    is_negated = False
-    if idx < length and pattern[idx] == "^":
-        is_negated = True
+    idx, length = start_pos + 1, len(pattern)
+    is_negated = idx < length and pattern[idx] == "^"
+    if is_negated:
         idx += 1
 
     chars = set()
     while idx < length and pattern[idx] != "]":
         atom_chars, single, next_idx = _read_class_atom(pattern, idx)
-        if (
-            single is not None
-            and next_idx + 1 < length
-            and pattern[next_idx] == "-"
-            and pattern[next_idx + 1] != "]"
-        ):
-            end_chars, end_single, after_end = _read_class_atom(pattern, next_idx + 1)
+        if single is not None and next_idx + 1 < length and pattern[next_idx] == "-" and pattern[next_idx + 1] != "]":
+            _, end_single, after_end = _read_class_atom(pattern, next_idx + 1)
             if end_single is None:
                 raise RegexError(f"Khoang ky tu khong hop le tai vi tri {next_idx}.")
             if ord(single) > ord(end_single):
                 raise RegexError(f"Khoang ky tu nguoc '{single}-{end_single}' tai vi tri {idx}.")
-            for code in range(ord(single), ord(end_single) + 1):
-                chars.add(chr(code))
+            chars.update(chr(c) for c in range(ord(single), ord(end_single) + 1))
             idx = after_end
         else:
             chars.update(atom_chars)
@@ -89,21 +62,17 @@ def _parse_char_class(pattern, start_pos):
 
 
 def _scan_raw_items(pattern):
-    """Quet chuoi regex thanh danh sach phan tu tho va tap ky tu tuong minh."""
-    if not isinstance(pattern, str) or pattern == "":
+    if not isinstance(pattern, str) or not pattern:
         raise RegexError("Bieu thuc chinh quy khong duoc rong.")
 
-    raw_items = []
-    explicit_chars = set()
-    idx = 0
-    length = len(pattern)
-
+    raw_items, explicit_chars = [], set()
+    idx, length = 0, len(pattern)
     while idx < length:
         ch = pattern[idx]
         if ch == "\\":
             if idx + 1 >= length:
                 raise RegexError(f"Dau '\\' du thua o cuoi bieu thuc (vi tri {idx}).")
-            chars, _ = _expand_escape(pattern[idx + 1], idx)
+            chars, _ = _expand_escape(pattern[idx + 1])
             explicit_chars.update(chars)
             raw_items.append(("CLASS", (False, chars), idx))
             idx += 2
@@ -128,94 +97,62 @@ def _scan_raw_items(pattern):
             explicit_chars.add(ch)
             raw_items.append(("LITERAL", ch, idx))
             idx += 1
-
     return raw_items, explicit_chars
 
 
 def _make_union_tokens(chars, pos):
-    """Tao day token hop (a|b|c) tu tap ky tu."""
     sorted_chars = sorted(chars)
     if not sorted_chars:
         raise RegexError(f"Lop ky tu khong khop ky tu nao tai vi tri {pos}.")
     if len(sorted_chars) == 1:
         return [("SYMBOL", sorted_chars[0])]
-
-    result = [("LPAREN", "(")]
-    for i, ch in enumerate(sorted_chars):
-        if i > 0:
-            result.append(("OP", "|"))
-        result.append(("SYMBOL", ch))
+    result = [("LPAREN", "("), ("SYMBOL", sorted_chars[0])]
+    for ch in sorted_chars[1:]:
+        result.extend((("OP", "|"), ("SYMBOL", ch)))
     result.append(("RPAREN", ")"))
     return result
 
 
 def _expand_raw_items(raw_items, alphabet):
-    """Khai trien cac phan tu tho (., [...], [^...]) thanh danh sach token."""
     tokens = []
     for kind, value, pos in raw_items:
         if kind == "LITERAL":
             tokens.append(("SYMBOL", value))
         elif kind == "DOT":
-            dot_chars = alphabet - {"\n"}
-            tokens.extend(_make_union_tokens(dot_chars, pos))
+            tokens.extend(_make_union_tokens(alphabet - {"\n"}, pos))
         elif kind == "CLASS":
             is_negated, chars = value
-            target = (alphabet - chars) if is_negated else chars
-            tokens.extend(_make_union_tokens(target, pos))
+            tokens.extend(_make_union_tokens(alphabet - chars if is_negated else chars, pos))
         else:
             tokens.append((kind, value))
     return tokens
 
 
-# Chuong 3: Phan tich tu vung bieu thuc chinh quy (Regex Tokenizer)
 def tokenize(pattern):
-    """Tach chuoi regex thanh danh sach token (loai, gia_tri)."""
     raw_items, explicit_chars = _scan_raw_items(pattern)
-    alphabet = explicit_chars | {"\n", OTHER}
-    return _expand_raw_items(raw_items, alphabet)
+    return _expand_raw_items(raw_items, explicit_chars | {"\n", OTHER})
 
 
-def _needs_concat(prev_tok, curr_tok):
-    """Kiem tra giua hai token lien ke co can chen toan tu noi hay khong."""
-    prev_kind, prev_val = prev_tok
-    curr_kind, _ = curr_tok
-    left_ok = (
-        prev_kind in ("SYMBOL", "RPAREN")
-        or (prev_kind == "OP" and prev_val in UNARY_OPS)
-    )
-    right_ok = curr_kind in ("SYMBOL", "LPAREN")
-    return left_ok and right_ok
-
-
-# Chuong 3: Chen toan tu noi ngam dinh (Implicit Concatenation)
 def them_noi_ngam_dinh(tokens):
-    """Chen token ('OP', 'CONCAT') vao cac vi tri noi ngam dinh."""
     if not tokens:
         return []
     result = [tokens[0]]
-    for i in range(1, len(tokens)):
-        if _needs_concat(tokens[i - 1], tokens[i]):
+    for prev, curr in zip(tokens, tokens[1:]):
+        if (prev[0] in ("SYMBOL", "RPAREN") or (prev[0] == "OP" and prev[1] in UNARY_OPS)) and curr[0] in ("SYMBOL", "LPAREN"):
             result.append(("OP", "CONCAT"))
-        result.append(tokens[i])
+        result.append(curr)
     return result
 
 
 def _validate_tokens(tokens):
-    """Kiem tra loi cu phap co ban truoc khi chuyen sang hau to."""
     if not tokens:
         raise RegexError("Bieu thuc chinh quy rong.")
+    if tokens[0][0] == "OP":
+        raise RegexError(f"Toan tu '{tokens[0][1]}' khong the dung o dau bieu thuc.")
+    if tokens[-1][0] == "OP" and tokens[-1][1] in ("|", "CONCAT"):
+        raise RegexError(f"Toan tu '{tokens[-1][1]}' khong the dung o cuoi bieu thuc.")
 
-    first_kind, first_val = tokens[0]
-    if first_kind == "OP":
-        raise RegexError(f"Toan tu '{first_val}' khong the dung o dau bieu thuc.")
-
-    last_kind, last_val = tokens[-1]
-    if last_kind == "OP" and last_val in ("|", "CONCAT"):
-        raise RegexError(f"Toan tu '{last_val}' khong the dung o cuoi bieu thuc.")
-
-    for i in range(len(tokens) - 1):
-        k1, v1 = tokens[i]
-        k2, v2 = tokens[i + 1]
+    for i, ((k1, v1), (k2, v2)) in enumerate(zip(tokens, tokens[1:])):
         if k1 == "LPAREN" and k2 == "RPAREN":
             raise RegexError(f"Cap ngoac rong '()' tai vi tri token {i}.")
         if k1 == "LPAREN" and k2 == "OP":
@@ -228,13 +165,9 @@ def _validate_tokens(tokens):
             raise RegexError(f"Toan tu lap '{v2}' chong len '{v1}' tai vi tri token {i + 1}.")
 
 
-# Chuong 3: Thuat toan Shunting-Yard chuyen trung to sang hau to (Postfix)
 def to_postfix(tokens):
-    """Chuyen danh sach token trung to sang hau to theo do uu tien."""
     _validate_tokens(tokens)
-    output = []
-    op_stack = []
-
+    output, op_stack = [], []
     for token in tokens:
         kind, val = token
         if kind == "SYMBOL":
@@ -248,11 +181,7 @@ def to_postfix(tokens):
                 raise RegexError("Ngoac dong ')' du thua, khong co ngoac mo tuong ung.")
             op_stack.pop()
         elif kind == "OP":
-            while (
-                op_stack
-                and op_stack[-1][0] == "OP"
-                and PRECEDENCE[op_stack[-1][1]] >= PRECEDENCE[val]
-            ):
+            while op_stack and op_stack[-1][0] == "OP" and PRECEDENCE[op_stack[-1][1]] >= PRECEDENCE[val]:
                 output.append(op_stack.pop())
             op_stack.append(token)
 
@@ -261,26 +190,14 @@ def to_postfix(tokens):
         if top[0] == "LPAREN":
             raise RegexError("Thieu ngoac dong ')' cho ngoac mo '('.")
         output.append(top)
-
     return output
 
 
-# Chuong 3: Trich xuat bang chu cai Sigma kem ky hieu OTHER
 def get_alphabet(tokens):
-    """Trich xuat tap ky hieu tu danh sach token, luon gom '\\n' va OTHER."""
-    alphabet = {"\n", OTHER}
-    for kind, val in tokens:
-        if kind == "SYMBOL":
-            alphabet.add(val)
-    return alphabet
+    return {"\n", OTHER} | {val for kind, val in tokens if kind == "SYMBOL"}
 
 
-# Chuong 3: Ham tong hop phan tich regex -> (postfix, alphabet)
 def parse(pattern):
-    """Phan tich chuoi regex thanh (danh sach token hau to, bang chu cai)."""
     raw_items, explicit_chars = _scan_raw_items(pattern)
     alphabet = explicit_chars | {"\n", OTHER}
-    tokens = _expand_raw_items(raw_items, alphabet)
-    tokens_with_concat = them_noi_ngam_dinh(tokens)
-    postfix = to_postfix(tokens_with_concat)
-    return postfix, alphabet
+    return to_postfix(them_noi_ngam_dinh(_expand_raw_items(raw_items, alphabet))), alphabet
