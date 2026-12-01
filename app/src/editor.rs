@@ -19,6 +19,7 @@ pub struct RegexEditorApp {
     minimize: bool,
     matches: Vec<MatchResult>,
     current_match_idx: Option<usize>,
+    pending_focus_match: bool,
     current_file: Option<PathBuf>,
     status_message: String,
     error_message: Option<String>,
@@ -47,6 +48,7 @@ impl RegexEditorApp {
             minimize: true,
             matches: Vec::new(),
             current_match_idx: None,
+            pending_focus_match: false,
             current_file: None,
             status_message: "Sẵn sàng".to_string(),
             error_message: None,
@@ -54,11 +56,30 @@ impl RegexEditorApp {
         }
     }
 
+    /// Chon mot ket qua khop theo chi so va yeu cau cuon/boi chon trong vung soan thao.
+    pub fn select_match(&mut self, idx: usize) {
+        if idx >= self.matches.len() {
+            return;
+        }
+        self.current_match_idx = Some(idx);
+        self.pending_focus_match = true;
+        self.error_message = None;
+        let m = &self.matches[idx];
+        self.status_message = format!(
+            "Đang chọn kết quả {}/{} (dòng {}, cột {})",
+            idx + 1,
+            self.matches.len(),
+            m.line,
+            m.col
+        );
+    }
+
     /// Thuc hien tim kiem toan bo ket qua khop trong van ban.
     pub fn run_search(&mut self) {
         if self.pattern.is_empty() {
             self.matches.clear();
             self.current_match_idx = None;
+            self.pending_focus_match = false;
             self.error_message = Some("Vui lòng nhập biểu thức chính quy.".to_string());
             return;
         }
@@ -66,17 +87,20 @@ impl RegexEditorApp {
         match self.bridge.search(&self.pattern, &self.text, self.minimize) {
             Ok(resp) => {
                 self.matches = resp.matches;
-                self.current_match_idx = if self.matches.is_empty() {
-                    None
+                if self.matches.is_empty() {
+                    self.current_match_idx = None;
+                    self.pending_focus_match = false;
                 } else {
-                    Some(0)
-                };
+                    self.current_match_idx = Some(0);
+                    self.pending_focus_match = true;
+                }
                 self.error_message = None;
                 self.status_message = format!("Tìm thấy {} kết quả", resp.count);
             }
             Err(err) => {
                 self.matches.clear();
                 self.current_match_idx = None;
+                self.pending_focus_match = false;
                 self.error_message = Some(err);
             }
         }
@@ -97,9 +121,7 @@ impl RegexEditorApp {
             Some(idx) => (idx + 1) % self.matches.len(),
             None => 0,
         };
-        self.current_match_idx = Some(next_idx);
-        self.error_message = None;
-        self.status_message = format!("Đang chọn kết quả {}/{}", next_idx + 1, self.matches.len());
+        self.select_match(next_idx);
     }
 
     /// Thay the ket qua khop dang duoc chon.
@@ -310,19 +332,101 @@ impl RegexEditorApp {
         };
 
         egui::ScrollArea::vertical()
+            .id_salt("editor_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let response = ui.add_sized(
-                    ui.available_size(),
-                    egui::TextEdit::multiline(&mut self.text)
-                        .font(egui::TextStyle::Monospace)
-                        .layouter(&mut layouter),
-                );
-                if response.changed() {
+                let mut output = egui::TextEdit::multiline(&mut self.text)
+                    .id(egui::Id::new("regex_text_editor"))
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(f32::INFINITY)
+                    .min_size(ui.available_size())
+                    .layouter(&mut layouter)
+                    .show(ui);
+
+                if output.response.changed() {
                     self.matches.clear();
                     self.current_match_idx = None;
+                    self.pending_focus_match = false;
+                } else if self.pending_focus_match {
+                    self.pending_focus_match = false;
+                    if let Some(m) = self.current_match_idx.and_then(|i| self.matches.get(i)) {
+                        let start_ccursor = egui::text::CCursor::new(m.start);
+                        let end_ccursor = egui::text::CCursor::new(m.end);
+                        let range = egui::text::CCursorRange::two(start_ccursor, end_ccursor);
+                        output.state.cursor.set_char_range(Some(range));
+                        output.state.store(ui.ctx(), output.response.id);
+                        output.response.request_focus();
+
+                        let start_cursor = output.galley.from_ccursor(start_ccursor);
+                        let end_cursor = output.galley.from_ccursor(end_ccursor);
+                        let start_rect = output.galley.pos_from_cursor(&start_cursor);
+                        let end_rect = output.galley.pos_from_cursor(&end_cursor);
+                        let target_rect = start_rect
+                            .union(end_rect)
+                            .translate(output.galley_pos.to_vec2())
+                            .expand(24.0);
+                        ui.scroll_to_rect(target_rect, Some(egui::Align::Center));
+                    }
                 }
             });
+    }
+
+    fn render_results_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading(format!("Kết quả tìm kiếm ({})", self.matches.len()));
+        ui.separator();
+
+        if self.matches.is_empty() {
+            ui.label("Chưa có kết quả khớp.");
+            return;
+        }
+
+        let mut clicked_idx: Option<usize> = None;
+
+        egui::ScrollArea::vertical()
+            .id_salt("results_list_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Grid::new("results_table_grid")
+                    .num_columns(4)
+                    .striped(true)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.strong("#");
+                        ui.strong("Dòng");
+                        ui.strong("Cột");
+                        ui.strong("Nội dung khớp");
+                        ui.end_row();
+
+                        for (idx, m) in self.matches.iter().enumerate() {
+                            let is_selected = self.current_match_idx == Some(idx);
+                            let preview = format_match_preview(&m.text, 40);
+
+                            let idx_resp =
+                                ui.selectable_label(is_selected, format!("{}", idx + 1));
+                            let line_resp =
+                                ui.selectable_label(is_selected, format!("{}", m.line));
+                            let col_resp =
+                                ui.selectable_label(is_selected, format!("{}", m.col));
+                            let text_resp = ui.selectable_label(
+                                is_selected,
+                                egui::RichText::new(preview).monospace(),
+                            );
+
+                            if idx_resp.clicked()
+                                || line_resp.clicked()
+                                || col_resp.clicked()
+                                || text_resp.clicked()
+                            {
+                                clicked_idx = Some(idx);
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+
+        if let Some(idx) = clicked_idx {
+            self.select_match(idx);
+        }
     }
 
     fn render_status_bar(&self, ui: &mut egui::Ui) {
@@ -362,6 +466,14 @@ impl eframe::App for RegexEditorApp {
             self.render_status_bar(ui);
             ui.add_space(2.0);
         });
+
+        egui::SidePanel::right("results_panel")
+            .resizable(true)
+            .default_width(280.0)
+            .min_width(180.0)
+            .show(ctx, |ui| {
+                self.render_results_panel(ui);
+            });
 
         egui::CentralPanel::default().show(ctx, |ui| {
             self.render_editor(ui);
@@ -450,4 +562,19 @@ fn build_char_byte_map(text: &str) -> Vec<usize> {
     }
     map.push(byte_offset);
     map
+}
+
+/// Dinh dang chuoi xem truoc cho noi dung khop trong bang ket qua (thay xuong dong, cat gon).
+fn format_match_preview(text: &str, max_chars: usize) -> String {
+    let escaped = text
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t");
+    let count = escaped.chars().count();
+    if count <= max_chars {
+        escaped
+    } else {
+        let truncated: String = escaped.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{truncated}…")
+    }
 }
