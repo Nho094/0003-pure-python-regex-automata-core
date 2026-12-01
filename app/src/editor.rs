@@ -10,6 +10,23 @@ use egui::text::{LayoutJob, TextFormat};
 use std::fs;
 use std::path::PathBuf;
 
+/// Mau regex co san de nguoi dung chon nhanh.
+const REGEX_PRESETS: &[(&str, &str)] = &[
+    ("Email", r"[\w.-]+@[\w.-]+"),
+    ("Số", r"\d+"),
+    ("Ngày dd-mm-yy", r"\d\d-\d\d-\d\d"),
+    ("Từ viết hoa đầu", r"[A-Z][a-z]*"),
+    ("Từ dài 5 ký tự", r"\w\w\w\w\w"),
+];
+
+/// Hanh dong dang cho xac nhan khi van ban co thay doi chua luu.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingAction {
+    NewFile,
+    OpenFile,
+    CloseApp,
+}
+
 /// Ung dung trinh soan thao van ban ho tro tim kiem va thay the bang Regex.
 pub struct RegexEditorApp {
     bridge: PythonBridge,
@@ -20,7 +37,11 @@ pub struct RegexEditorApp {
     matches: Vec<MatchResult>,
     current_match_idx: Option<usize>,
     pending_focus_match: bool,
+    pending_focus_regex: bool,
     current_file: Option<PathBuf>,
+    is_dirty: bool,
+    pending_action: Option<PendingAction>,
+    allow_close: bool,
     status_message: String,
     error_message: Option<String>,
     automata_window: AutomataWindow,
@@ -49,7 +70,11 @@ impl RegexEditorApp {
             matches: Vec::new(),
             current_match_idx: None,
             pending_focus_match: false,
+            pending_focus_regex: false,
             current_file: None,
+            is_dirty: false,
+            pending_action: None,
+            allow_close: false,
             status_message: "Sẵn sàng".to_string(),
             error_message: None,
             automata_window: AutomataWindow::new(),
@@ -146,6 +171,9 @@ impl RegexEditorApp {
             self.minimize,
         ) {
             Ok(resp) => {
+                if resp.text != self.text {
+                    self.is_dirty = true;
+                }
                 self.text = resp.text;
                 self.error_message = None;
                 self.run_search();
@@ -174,6 +202,9 @@ impl RegexEditorApp {
             self.minimize,
         ) {
             Ok(resp) => {
+                if resp.text != self.text {
+                    self.is_dirty = true;
+                }
                 self.text = resp.text;
                 self.matches.clear();
                 self.current_match_idx = None;
@@ -207,6 +238,36 @@ impl RegexEditorApp {
         }
     }
 
+    /// Yeu cau tao tep moi (hien canh bao neu co thay doi chua luu).
+    pub fn request_new_file(&mut self) {
+        if self.is_dirty {
+            self.pending_action = Some(PendingAction::NewFile);
+        } else {
+            self.new_file_immediate();
+        }
+    }
+
+    /// Tao tep moi ngay lap tuc va xoa trang thai hien tai.
+    fn new_file_immediate(&mut self) {
+        self.text.clear();
+        self.matches.clear();
+        self.current_match_idx = None;
+        self.pending_focus_match = false;
+        self.current_file = None;
+        self.is_dirty = false;
+        self.error_message = None;
+        self.status_message = "Đã tạo tệp mới".to_string();
+    }
+
+    /// Yeu cau mo tep `.txt` (hien canh bao neu co thay doi chua luu).
+    pub fn request_open_file(&mut self) {
+        if self.is_dirty {
+            self.pending_action = Some(PendingAction::OpenFile);
+        } else {
+            self.open_file();
+        }
+    }
+
     /// Mo tep `.txt` ma hoa UTF-8 thong qua hop thoai `rfd`.
     pub fn open_file(&mut self) {
         let Some(path) = rfd::FileDialog::new()
@@ -221,6 +282,8 @@ impl RegexEditorApp {
                 self.text = content;
                 self.matches.clear();
                 self.current_match_idx = None;
+                self.pending_focus_match = false;
+                self.is_dirty = false;
                 self.error_message = None;
                 self.status_message = format!("Đã mở tệp: {}", path.display());
                 self.current_file = Some(path);
@@ -231,8 +294,30 @@ impl RegexEditorApp {
         }
     }
 
-    /// Luu van ban hien tai ra tep `.txt` ma hoa UTF-8 thong qua hop thoai `rfd`.
-    pub fn save_file(&mut self) {
+    /// Luu van ban vao tep hien tai (neu da co duong dan) hoac mo hop thoai Luu thanh.
+    /// Tra ve `true` neu luu thanh cong.
+    pub fn save_file(&mut self) -> bool {
+        if let Some(path) = self.current_file.clone() {
+            match fs::write(&path, &self.text) {
+                Ok(()) => {
+                    self.is_dirty = false;
+                    self.error_message = None;
+                    self.status_message = format!("Đã lưu tệp: {}", path.display());
+                    true
+                }
+                Err(err) => {
+                    self.error_message = Some(format!("Không thể lưu tệp: {err}"));
+                    false
+                }
+            }
+        } else {
+            self.save_file_as()
+        }
+    }
+
+    /// Luu van ban hien tai ra tep `.txt` moi thong qua hop thoai `rfd` (Save As).
+    /// Tra ve `true` neu luu thanh cong.
+    pub fn save_file_as(&mut self) -> bool {
         let mut dialog = rfd::FileDialog::new().add_filter("Tệp văn bản (*.txt)", &["txt"]);
         if let Some(existing) = &self.current_file {
             if let Some(name) = existing.file_name().and_then(|n| n.to_str()) {
@@ -243,28 +328,135 @@ impl RegexEditorApp {
         }
 
         let Some(path) = dialog.save_file() else {
-            return;
+            return false;
         };
 
         match fs::write(&path, &self.text) {
             Ok(()) => {
+                self.is_dirty = false;
                 self.error_message = None;
                 self.status_message = format!("Đã lưu tệp: {}", path.display());
                 self.current_file = Some(path);
+                true
             }
             Err(err) => {
                 self.error_message = Some(format!("Không thể lưu tệp: {err}"));
+                false
+            }
+        }
+    }
+
+    /// Xu ly cac phim tat toan cuc: Ctrl+O, Ctrl+S, Ctrl+F, F3.
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.pending_action.is_some() {
+            return;
+        }
+
+        let open_sc = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
+        let save_sc = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
+        let find_sc = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::F);
+
+        let (do_open, do_save, do_find, do_next) = ctx.input_mut(|i| {
+            (
+                i.consume_shortcut(&open_sc),
+                i.consume_shortcut(&save_sc),
+                i.consume_shortcut(&find_sc),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::F3),
+            )
+        });
+
+        if do_open {
+            self.request_open_file();
+        }
+        if do_save {
+            self.save_file();
+        }
+        if do_find {
+            self.pending_focus_regex = true;
+        }
+        if do_next {
+            self.find_next();
+        }
+    }
+
+    /// Hien thi hop thoai xac nhan khi van ban co thay doi chua luu.
+    fn render_unsaved_dialog(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.pending_action else {
+            return;
+        };
+
+        let action_desc = match action {
+            PendingAction::NewFile => "tạo tệp mới",
+            PendingAction::OpenFile => "mở tệp khác",
+            PendingAction::CloseApp => "đóng ứng dụng",
+        };
+
+        let mut choice: Option<&str> = None;
+
+        egui::Window::new("Cảnh báo chưa lưu")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "Văn bản hiện tại có thay đổi chưa được lưu. Bạn có muốn lưu trước khi {action_desc} không?"
+                ));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Lưu và tiếp tục").clicked() {
+                        choice = Some("save");
+                    }
+                    if ui.button("Không lưu").clicked() {
+                        choice = Some("discard");
+                    }
+                    if ui.button("Hủy").clicked() {
+                        choice = Some("cancel");
+                    }
+                });
+            });
+
+        match choice {
+            Some("save") => {
+                if self.save_file() {
+                    self.pending_action = None;
+                    self.execute_pending_action(action, ctx);
+                }
+            }
+            Some("discard") => {
+                self.pending_action = None;
+                self.execute_pending_action(action, ctx);
+            }
+            Some("cancel") => {
+                self.pending_action = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn execute_pending_action(&mut self, action: PendingAction, ctx: &egui::Context) {
+        match action {
+            PendingAction::NewFile => self.new_file_immediate(),
+            PendingAction::OpenFile => self.open_file(),
+            PendingAction::CloseApp => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
     }
 
     fn render_top_controls(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui.button("Mở tệp (.txt)").clicked() {
-                self.open_file();
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Tệp mới").clicked() {
+                self.request_new_file();
             }
-            if ui.button("Lưu tệp (.txt)").clicked() {
+            if ui.button("Mở tệp (.txt)").on_hover_text("Ctrl+O").clicked() {
+                self.request_open_file();
+            }
+            if ui.button("Lưu tệp (.txt)").on_hover_text("Ctrl+S").clicked() {
                 self.save_file();
+            }
+            if ui.button("Lưu thành...").clicked() {
+                self.save_file_as();
             }
             ui.separator();
             if ui.button("Xem bảng Automata").clicked() {
@@ -275,33 +467,63 @@ impl RegexEditorApp {
 
         ui.add_space(4.0);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Regex:");
             let regex_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.pattern)
-                    .hint_text("Ví dụ: (a|b)*abb hoặc \\d+")
-                    .desired_width(260.0),
+                    .id(egui::Id::new("regex_pattern_input"))
+                    .hint_text("Ví dụ: (a|b)*abb hoặc \\d+ (Ctrl+F)")
+                    .desired_width(240.0),
             );
+            if self.pending_focus_regex {
+                self.pending_focus_regex = false;
+                regex_resp.request_focus();
+            }
             if regex_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 self.run_search();
+            }
+
+            let mut selected_preset: Option<(&str, &str)> = None;
+            egui::ComboBox::from_id_salt("regex_presets_combo")
+                .selected_text("Mẫu regex...")
+                .show_ui(ui, |ui| {
+                    for &(label, pat) in REGEX_PRESETS {
+                        if ui
+                            .selectable_label(self.pattern == pat, format!("{label} ({pat})"))
+                            .clicked()
+                        {
+                            selected_preset = Some((label, pat));
+                        }
+                    }
+                });
+            if let Some((label, pat)) = selected_preset {
+                self.pattern = pat.to_string();
+                self.error_message = None;
+                if self.text.is_empty() {
+                    self.matches.clear();
+                    self.current_match_idx = None;
+                    self.status_message = format!("Đã chọn mẫu: {label}");
+                } else {
+                    self.run_search();
+                }
             }
 
             if ui.button("Tìm").clicked() {
                 self.run_search();
             }
-            if ui.button("Find Next").clicked() {
+            if ui.button("Find Next").on_hover_text("F3").clicked() {
                 self.find_next();
             }
         });
 
         ui.add_space(4.0);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Thay thế:");
             ui.add(
                 egui::TextEdit::singleline(&mut self.replacement)
                     .hint_text("Chuỗi thay thế (văn bản thuần)")
-                    .desired_width(260.0),
+                    .desired_width(240.0),
             );
 
             if ui.button("Replace").clicked() {
@@ -344,6 +566,7 @@ impl RegexEditorApp {
                     .show(ui);
 
                 if output.response.changed() {
+                    self.is_dirty = true;
                     self.matches.clear();
                     self.current_match_idx = None;
                     self.pending_focus_match = false;
@@ -437,6 +660,21 @@ impl RegexEditorApp {
             .unwrap_or((1, 1));
 
         ui.horizontal_wrapped(|ui| {
+            let file_label = self
+                .current_file
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("Chưa đặt tên");
+            if self.is_dirty {
+                ui.colored_label(
+                    egui::Color32::from_rgb(200, 120, 0),
+                    format!("{file_label} (chưa lưu)"),
+                );
+            } else {
+                ui.label(file_label);
+            }
+            ui.separator();
             ui.label(format!(
                 "{} kết quả, dòng {} cột {}",
                 self.matches.len(),
@@ -455,6 +693,13 @@ impl RegexEditorApp {
 
 impl eframe::App for RegexEditorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.is_dirty && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending_action = Some(PendingAction::CloseApp);
+        }
+
+        self.handle_shortcuts(ctx);
+
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.add_space(4.0);
             self.render_top_controls(ui);
@@ -480,6 +725,7 @@ impl eframe::App for RegexEditorApp {
         });
 
         self.automata_window.show(ctx);
+        self.render_unsaved_dialog(ctx);
     }
 }
 
