@@ -1,6 +1,7 @@
 mod automata_window;
 mod bridge;
 mod editor;
+mod giaodien;
 
 use bridge::PythonBridge;
 use eframe::egui;
@@ -54,7 +55,10 @@ fn main() -> ExitCode {
     match eframe::run_native(
         "Regex Editor — Trình soạn thảo tìm kiếm bằng Automata",
         options,
-        Box::new(|_cc| Ok(Box::new(RegexEditorApp::new()))),
+        Box::new(|cc| {
+            giaodien::ap_dung_giao_dien(&cc.egui_ctx);
+            Ok(Box::new(RegexEditorApp::new()))
+        }),
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
